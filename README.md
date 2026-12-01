@@ -7,6 +7,10 @@ CH32V / CH32X / CH5xx chips) from
 fork.  It applies to upstream `ch32fun` and touches only the `minichlink/`
 directory.  Only NetBSD is handled for now.
 
+Use [`apply-netbsd.sh`](apply-netbsd.sh) rather than a plain `git apply`: it
+re-applies the patch as a 3-way merge, so it keeps working when upstream moves
+lines around (see [step 2](#2-apply-the-patch)).
+
 ---
 
 ## 1. Install the prerequisites
@@ -71,7 +75,19 @@ gmake PREFIX=/opt/riscv/bin/riscv64-none-elf
 ```sh
 git clone https://github.com/cnlohr/ch32fun.git
 cd ch32fun
-git apply /path/to/netbsd.patch        # or: patch -p1 < /path/to/netbsd.patch
+/path/to/apply-netbsd.sh .
+```
+
+`apply-netbsd.sh` is a thin wrapper around `git apply --3way`, and falls back
+to `patch -p1 --fuzz=3` when you are not inside a git checkout.  It is safe to
+run more than once (it detects an already-applied patch).
+
+If you would rather do it by hand:
+
+```sh
+git apply --3way netbsd.patch     # preferred
+# or, without git:
+patch -p1 --fuzz=3 < netbsd.patch
 ```
 
 The patch changes:
@@ -85,6 +101,29 @@ The patch changes:
 - `netbsd-force-ugen.sh` — re-bind the programmer to `ugen(4)` without rebooting
 - `netbsd-devpubd-hook.sh` — `devpubd(8)` hook so the `ugen(4)` nodes are owned by your user
 - `README.md` — NetBSD section
+
+### Staying compatible with new ch32fun versions
+
+A unified diff only applies while the lines around each change still look the
+way they did when the patch was generated.  To be more forgiving, `git apply
+--3way` (what the script uses) stores the git blob hashes of the "before" and
+"after" files inside the patch and reconstructs a 3-way merge from them, so the
+patch usually still applies after upstream has moved lines around or edited
+neighbouring code.  It only leaves conflict markers when upstream rewrote the
+very lines this patch touches — then resolve them and run `git add minichlink`.
+
+For this to work, clone the **full** ch32fun history (a normal `git clone`,
+not `--depth 1`), so the "before" blobs are present.
+
+To refresh the patch against a newer base (optional, so future applies have a
+fresher starting point):
+
+```sh
+cd ch32fun
+/path/to/apply-netbsd.sh .
+# resolve any conflicts, then save the result as the new patch:
+git diff HEAD > /path/to/netbsd.patch
+```
 
 ---
 
@@ -175,6 +214,7 @@ gmake            # == gmake cv_flash
 | `riscv64-none-elf-gcc: not found` | install the `cross-riscv64-none-elf-*` pkgsrc packages (step 1) |
 | `gmake: command not found` | install `devel/gmake` |
 | `pkg-config ... hidapi-netbsd` fails | install `comms/libhidapi` |
+| patch does not apply / `.rej` files | use `./apply-netbsd.sh` (3-way merge) or `patch -p1 --fuzz=3`; resolve conflicts by hand |
 
 Upstream already knows about NetBSD in a few places (for example the `netbsd`
 branch of the minichlink Makefile, which uses `hidapi-netbsd`); the patch only
