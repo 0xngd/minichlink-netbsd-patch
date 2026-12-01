@@ -1,20 +1,183 @@
-# minichlink_bsd
+# ch32fun / minichlink — NetBSD patch
 
-A port of [`minichlink`](https://github.com/cnlohr/ch32fun) (the CH-LinkE
-programmer for CH32V / CH32X / CH5xx chips) to **NetBSD** and **OpenBSD**.
+[`netbsd.patch`](netbsd.patch) adds **NetBSD** support to
+[`minichlink`](https://github.com/cnlohr/ch32fun) (the CH-LinkE programmer for
+CH32V / CH32X / CH5xx chips) from
+[`ch32fun`](https://github.com/cnlohr/ch32fun), so you do not have to run a
+fork.  It applies to upstream `ch32fun` and touches only the `minichlink/`
+directory.  Only NetBSD is handled for now.
 
-The source lives in [`minichlink/`](minichlink/).  Build instructions, the
-BSD-specific notes (in particular why the programmer must be attached to
-`ugen(4)`), and usage are in [`minichlink/README.md`](minichlink/README.md).
+---
 
-Quick start on a BSD:
+## 1. Install the prerequisites
+
+Everything comes from pkgsrc, installed with `pkgin`:
+
+| pkgin name | pkgsrc path | Why |
+| --- | --- | --- |
+| `gmake` | `devel/gmake` | GNU make.  The base-system `make` is bmake; the ch32fun/minichlink Makefiles need GNU make. |
+| `pkgconf` | `devel/pkgconf` | provides the `pkg-config` command used to locate the libraries below |
+| `libusb1` | `devel/libusb1` | libusb-1.0 — the transport minichlink uses to talk to the CH-LinkE |
+| `libhidapi` | `comms/libhidapi` | hidapi; on NetBSD it installs the `hidapi-netbsd.pc` file the Makefile asks for |
+| `cross-riscv64-none-elf-binutils` | `cross/riscv64-none-elf-binutils` | bare-metal RISC-V binutils (`objcopy`, `objdump`, ...) |
+| `cross-riscv64-none-elf-gcc` | `cross/riscv64-none-elf-gcc` | bare-metal RISC-V GCC + newlib — builds the firmware |
+
+```sh
+pkgin install gmake pkgconf libusb1 libhidapi \
+    cross-riscv64-none-elf-binutils cross-riscv64-none-elf-gcc
+```
+
+If `pkgin` has no prebuilt `cross-riscv64-none-elf-*` package for your release,
+build it from pkgsrc instead (this is a big build):
+
+```sh
+cd /usr/pkgsrc/cross/riscv64-none-elf-binutils && make install
+cd /usr/pkgsrc/cross/riscv64-none-elf-gcc      && make install
+```
+
+### About `cross-riscv64-none-elf-gcc`
+
+The RISC-V toolchain is installed under its own prefix,
+`/usr/pkg/cross-riscv64-none-elf/bin/`, so the binaries are
+`riscv64-none-elf-gcc`, `riscv64-none-elf-objcopy`, etc.  You do **not** need
+to add anything to `PATH`: ch32fun already looks for exactly this location.
+From `ch32fun/ch32fun.mk`:
+
+```make
+else ifeq ($(OS_NAME),netbsd)
+    # assume using pkgsrc/cross/riscv64-none-elf-gcc and
+    # pkgsrc/cross/riscv64-none-elf-binutils
+    PKGSRC_LOCALBASE ?= /usr/pkg
+    ifneq ($(wildcard $(PKGSRC_LOCALBASE)/cross-riscv64-none-elf/bin/riscv64-none-elf-gcc),)
+        PREFIX_DEFAULT := $(PKGSRC_LOCALBASE)/cross-riscv64-none-elf/bin/riscv64-none-elf
+    endif
+endif
+```
+
+So once the pkgsrc packages are installed, `gmake` picks them up
+automatically.  If your toolchain lives somewhere else, override the prefix:
+
+```sh
+gmake PREFIX=/opt/riscv/bin/riscv64-none-elf
+```
+
+(The `PREFIX` is the tool name prefix, not a path to `bin`; ch32fun appends
+`-gcc`, `-objcopy`, ... itself.)
+
+---
+
+## 2. Apply the patch
+
+```sh
+git clone https://github.com/cnlohr/ch32fun.git
+cd ch32fun
+git apply /path/to/netbsd.patch        # or: patch -p1 < /path/to/netbsd.patch
+```
+
+The patch changes:
+
+- `Makefile` — allow `CC=` overrides, and fall back to `sha1(1)` for the version hash
+- `cmdserver.h`, `microgdbstub.h` — include `<netinet/in.h>` on NetBSD
+- `serial_dev.h` — default serial port `/dev/ttyU0`
+- `minichlink.c` — the udev/`plugdev` hint is Linux-only
+- `os_generic.h` — include `<stdint.h>`
+- `pgm-wch-linke.c` — explain the `umodem(4)`/`ugen(4)` problem when no programmer is found
+- `netbsd-force-ugen.sh` — re-bind the programmer to `ugen(4)` without rebooting
+- `netbsd-devpubd-hook.sh` — `devpubd(8)` hook so the `ugen(4)` nodes are owned by your user
+- `README.md` — NetBSD section
+
+---
+
+## 3. Build minichlink
 
 ```sh
 cd minichlink
-gmake                 # GNU make, not the base-system make
+gmake
 ```
 
-If minichlink then reports *"Could not initialize any supported programmers"*
-even though the CH-LinkE is plugged in, see the
-[`ugen(4)` section](minichlink/README.md#the-programmer-must-be-attached-to-ugen4)
-of the README.
+This produces `minichlink` (and `minichlink.so`).
+
+---
+
+## 4. Make the programmer usable
+
+This is the part people trip over.  On NetBSD `libusb` can only talk to a USB
+device that is bound to the **`ugen(4)`** driver.  The CH-LinkE advertises a
+CDC/ACM ("USB modem") interface, so NetBSD binds `umodem(4)`/`ucom(4)` to it
+first and `ugen(4)` never attaches.  `dmesg` shows
+
+```
+umodem0 at uhub2 port 3 configuration 1 interface 1
+```
+
+instead of `ugen0 at ...`, and minichlink reports *"Could not initialize any
+supported programmers"*.
+
+Stop `umodem(4)` from claiming the device by adding this line to `/boot.cfg` and
+rebooting:
+
+```
+userconf=disable umodem*
+```
+
+(To try it once without editing the file, type `boot -c` at the boot prompt,
+then `disable umodem*` and `quit`.)  If you cannot reboot, run the bundled
+helper as root — it detaches `umodem(4)` and re-scans the USB hubs:
+
+```sh
+doas ./minichlink/netbsd-force-ugen.sh
+```
+
+Afterwards `dmesg` should show a `ugen0 at ...` line.
+
+### Running without root
+
+By default `/dev/ugenN.00` is created `crw------- root:wheel`, and libusb opens
+it read/write, so minichlink normally needs root.  Hand the node to your user:
+
+```sh
+doas chown "$USER" /dev/ugen*.*
+```
+
+`/dev` is a persistent filesystem on NetBSD and the node is only created when
+it is missing, so the ownership survives reboots and replugging.  To reapply it
+automatically on every attach, install the bundled `devpubd(8)` hook:
+
+```sh
+doas cp minichlink/netbsd-devpubd-hook.sh /libexec/devpubd-hooks/20-ugen-perms
+doas chmod 755 /libexec/devpubd-hooks/20-ugen-perms
+# then edit /libexec/devpubd-hooks/20-ugen-perms and set UGEN_OWNER
+```
+
+---
+
+## 5. Build and flash the firmware
+
+From an example directory:
+
+```sh
+cd examples/blink
+gmake            # == gmake cv_flash
+```
+
+`gmake` builds `blink.bin` with the pkgsrc RISC-V toolchain and flashes it via
+`minichlink`.  Other useful targets: `gmake monitor`, `gmake unbrick`,
+`gmake clean`.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `Could not initialize any supported programmers` | NetBSD bound `umodem(4)`; see step 4 |
+| `libusb_open()` / permission denied | `chown` the node or install the devpubd hook (step 4) |
+| `riscv64-none-elf-gcc: not found` | install the `cross-riscv64-none-elf-*` pkgsrc packages (step 1) |
+| `gmake: command not found` | install `devel/gmake` |
+| `pkg-config ... hidapi-netbsd` fails | install `comms/libhidapi` |
+
+Upstream already knows about NetBSD in a few places (for example the `netbsd`
+branch of the minichlink Makefile, which uses `hidapi-netbsd`); the patch only
+adds what was missing.
+
+The full list of changed files is in [`netbsd.patch`](netbsd.patch).

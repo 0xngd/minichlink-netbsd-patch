@@ -1,0 +1,333 @@
+diff --git a/minichlink/Makefile b/minichlink/Makefile
+index 6edd444..92d2aa7 100644
+--- a/minichlink/Makefile
++++ b/minichlink/Makefile
+@@ -1,5 +1,11 @@
+ TOOLS:=minichlink minichlink.so
+ 
++# Allow the compiler to be overridden (e.g. `make CC=clang`).  The default is
++# gcc.
++ifeq ($(origin CC),default)
++CC := gcc
++endif
++
+ CFLAGS:=-O0 -g3 -Wall -Wno-unused-function -DCH32V003 -I. -DMINICHLINK
+ C_S:=minichlink.c pgm-wch-linke.c pgm-wch-isp.c pgm-esp32s2-ch32xx.c nhc-link042.c ardulink.c serial_dev.c pgm-b003fun.c minichgdb.c chips.c ch5xx.c
+ H_S:=cmdserver.h funconfig.h hidapi.h libusb.h microgdbstub.h minichlink.h serial_dev.h terminalhelp.h chips.h ch5xx.h
+@@ -17,9 +23,13 @@ ifeq ($(OS),Windows_NT)
+ else
+ 	RM = rm -f
+ 	OS_NAME := $(shell uname -s | tr A-Z a-z)
+-	SHASUM:=$(@shell which shasum)
++	SHASUM:=$(shell which shasum 2>/dev/null)
++	ifeq (, $(SHASUM))
++		SHASUM:=$(shell which sha1sum 2>/dev/null)
++	endif
++	# BSDs may ship neither shasum nor sha1sum; fall back to sha1(1).
+ 	ifeq (, $(SHASUM))
+-		SHASUM:=$(shell which sha1sum)
++		SHASUM:=$(shell which sha1 2>/dev/null)
+ 	endif
+ 	ifeq ($(OS_NAME),linux)
+ 		LDFLAGS:=-lpthread -lusb-1.0 -ludev
+@@ -67,6 +77,8 @@ else
+ endif
+ ifeq ($(OS),Windows_NT)
+ VERSION:=$(shell $(HASHTOOL) combined $(C_S) $(H_S) Makefile)
++else ifeq (, $(SHASUM))
++VERSION:=unknown
+ else
+ VERSION:=$(shell $(SHASUM) $(C_S) $(H_S) Makefile | $(SHASUM) | head -c 40)
+ endif
+@@ -78,10 +90,10 @@ minichlink.exe : $(C_S) $(H_S) Makefile
+ 	x86_64-w64-mingw32-gcc -o $@ $(C_S) $(LDFLAGS_WINDOWS) $(CFLAGS_WINDOWS) -DVERSION=\"$(VERSION)\"
+ 
+ minichlink : $(C_S) $(H_S) Makefile
+-	gcc -o $@ $(C_S) $(LDFLAGS) $(CFLAGS) $(INCS) -DVERSION=\"$(VERSION)\"
++	$(CC) -o $@ $(C_S) $(LDFLAGS) $(CFLAGS) $(INCS) -DVERSION=\"$(VERSION)\"
+ 
+ minichlink.so : $(C_S) $(H_S) Makefile
+-	gcc -o $@ $(C_S) $(LDFLAGS) $(CFLAGS) $(INCS) -shared -fPIC
++	$(CC) -o $@ $(C_S) $(LDFLAGS) $(CFLAGS) $(INCS) -shared -fPIC
+ 
+ minichlink.dll : $(C_S) $(H_S) Makefile
+ 	x86_64-w64-mingw32-gcc -o $@ $(C_S) $(LDFLAGS_WINDOWS) $(CFLAGS_WINDOWS) $(INCS) -shared -DMINICHLINK_AS_LIBRARY
+@@ -101,6 +113,8 @@ clean :
+ hash :
+ ifeq ($(OS),Windows_NT)
+ 	$(HASHTOOL) full $(C_S) $(H_S) Makefile > version
++else ifeq (, $(SHASUM))
++	echo unknown > version
+ else
+ 	echo $(VERSION) > version
+ 	$(SHASUM) $(C_S) $(H_S) Makefile >> version
+diff --git a/minichlink/README.md b/minichlink/README.md
+index f240793..9f985cf 100644
+--- a/minichlink/README.md
++++ b/minichlink/README.md
+@@ -9,6 +9,52 @@ On Windows, if you need to you can install the WinUSB driver over the WCH interf
+ 
+ The exe here is about 12kB and contains everything except for the libusb driver.  In Linux you need `libusb-1.0-dev`.
+ 
++## NetBSD
++
++NetBSD needs pkgsrc packages for the USB libraries, and GNU make (the base
++`make` is bmake, which does not understand this Makefile).  Install, for
++example, `gmake`, `pkg-config`, `devel/libusb1` and `comms/libhidapi`, then
++build with `gmake`.
++
++### The programmer must be attached to `ugen(4)`
++
++The NetBSD `libusb` backend can **only** talk to a device that is bound to the
++`ugen(4)` driver.  The CH-LinkE advertises a CDC/ACM ("USB modem") interface, so
++the kernel binds `umodem(4)`/`ucom(4)` to it first; `ugen(4)` then never
++attaches and minichlink reports "Could not initialize any supported
++programmers".  A `dmesg` line such as
++
++    umodem0 at uhub2 port 3 configuration 1 interface 1
++
++instead of `ugen0 at ...` is the giveaway.
++
++Stop `umodem(4)` from claiming the device by adding this line to `/boot.cfg` and
++rebooting:
++
++    userconf=disable umodem*
++
++(To try it once without editing the file, type `boot -c` at the boot prompt,
++then `disable umodem*` and `quit`.)  Without rebooting, `netbsd-force-ugen.sh`
++detaches `umodem(4)` and re-scans the USB hubs so `ugen(4)` can take over.
++
++### Device permissions
++
++`MAKEDEV(8)` creates the `ugen(4)` nodes as `crw------- root:wheel`, and
++`libusb` opens `/dev/ugenN.00` read/write, so minichlink normally has to run as
++root.  To avoid that, give the node to your user:
++
++    doas chown "$USER" /dev/ugen*.*
++
++`/dev` is a persistent filesystem on NetBSD and the node is only created when it
++is missing, so the ownership survives reboots and replugging.  To reapply it
++automatically whenever the programmer is attached, install the bundled
++`devpubd(8)` hook:
++
++    doas cp netbsd-devpubd-hook.sh /libexec/devpubd-hooks/20-ugen-perms
++    doas chmod 755 /libexec/devpubd-hooks/20-ugen-perms
++
++and set `UGEN_OWNER` inside it to your account.
++
+ ## Usage
+ 
+ ```
+diff --git a/minichlink/cmdserver.h b/minichlink/cmdserver.h
+index 052d451..f046b68 100644
+--- a/minichlink/cmdserver.h
++++ b/minichlink/cmdserver.h
+@@ -30,7 +30,7 @@ int WSAAPI WSAPoll(struct pollfd * fdArray, ULONG fds, INT timeout );
+ 
+ #ifdef __linux__
+ #include <linux/in.h>
+-#elif defined(__APPLE__)||defined(__FreeBSD__)
++#elif defined(__APPLE__)||defined(__FreeBSD__)||defined(__NetBSD__)
+ #include <netinet/in.h>
+ #endif
+ 
+diff --git a/minichlink/microgdbstub.h b/minichlink/microgdbstub.h
+index 251e11a..cc68bef 100644
+--- a/minichlink/microgdbstub.h
++++ b/minichlink/microgdbstub.h
+@@ -92,7 +92,7 @@ int WSAAPI WSAPoll(struct pollfd * fdArray, ULONG	   fds, INT		 timeout );
+ 
+ #ifdef __linux__
+ #include <linux/in.h>
+-#elif defined(__FreeBSD__)
++#elif defined(__FreeBSD__)||defined(__NetBSD__)
+ #include <netinet/in.h>
+ #endif
+ 
+diff --git a/minichlink/minichlink.c b/minichlink/minichlink.c
+index 0c232e3..2b491f6 100644
+--- a/minichlink/minichlink.c
++++ b/minichlink/minichlink.c
+@@ -170,7 +170,9 @@ int main( int argc, char ** argv )
+ 			hints.programmer_serial_number = env_serial;
+ 	}
+ 
+-#if !defined(WINDOWS) && !defined(WIN32) && !defined(_WIN32) && !defined(__APPLE__)
++/* The plugdev/dialout udev advice is Linux-specific; the BSDs grant device
++ * access through the ownership/mode of /dev nodes instead. */
++#if defined(__linux__)
+ 	{
+ 		uid_t uid = getuid();
+ 		struct passwd* pw = getpwuid(uid);
+diff --git a/minichlink/netbsd-devpubd-hook.sh b/minichlink/netbsd-devpubd-hook.sh
+new file mode 100755
+index 0000000..c36a36f
+--- /dev/null
++++ b/minichlink/netbsd-devpubd-hook.sh
+@@ -0,0 +1,47 @@
++#!/bin/sh
++#
++# netbsd-devpubd-hook.sh - give a non-root user access to the ugen(4) nodes
++#                          that minichlink needs, on NetBSD.
++#
++# Install this script as an executable file in /libexec/devpubd-hooks/, for
++# example:
++#
++#     doas cp netbsd-devpubd-hook.sh /libexec/devpubd-hooks/20-ugen-perms
++#     doas chmod 755 /libexec/devpubd-hooks/20-ugen-perms
++#
++# Edit UGEN_OWNER below to the account that runs minichlink.  devpubd(8) runs
++# this script as root whenever a device is attached or detached, so the ugen
++# nodes keep the right ownership without any manual intervention.
++#
++# Why this is needed: MAKEDEV(8) creates the ugen(4) nodes as
++#
++#     crw------- root:wheel
++#
++# (mode 600), so libusb - and therefore minichlink - can only open
++# /dev/ugenN.00 as root.
++
++# The local user that should own the ugen nodes.
++UGEN_OWNER=youruser
++
++# ...and the group/mode to use.  "660" gives the owner and the group read/write
++# access, which is what libusb needs.
++UGEN_GROUP=wheel
++UGEN_MODE=660
++
++event="$1"
++shift
++
++case "$event" in
++device-attach)
++	for dev in "$@"; do
++		case "$dev" in
++		ugen*)
++			chown "$UGEN_OWNER:$UGEN_GROUP" /dev/"$dev".* 2>/dev/null
++			chmod "$UGEN_MODE" /dev/"$dev".* 2>/dev/null
++			;;
++		esac
++	done
++	;;
++esac
++
++exit 0
+diff --git a/minichlink/netbsd-force-ugen.sh b/minichlink/netbsd-force-ugen.sh
+new file mode 100755
+index 0000000..478cc17
+--- /dev/null
++++ b/minichlink/netbsd-force-ugen.sh
+@@ -0,0 +1,61 @@
++#!/bin/sh
++#
++# netbsd-force-ugen.sh - make the CH-LinkE usable with minichlink on NetBSD
++#                        without rebooting.
++#
++# minichlink drives the CH-LinkE through libusb, and the NetBSD libusb backend
++# can only talk to USB devices that are bound to the ugen(4) driver.  The
++# CH-LinkE advertises a CDC/ACM ("modem") interface, so NetBSD binds
++# umodem(4)/ucom(4) to it instead, ugen(4) never attaches and minichlink
++# reports "Could not initialize any supported programmers".
++#
++# This script detaches umodem(4) from any attached programmer and asks the USB
++# hubs to re-scan, so that ugen(4) takes over.  It needs root and has to be
++# run again after every replug.
++#
++# The boot-time fix is cleaner if you can reboot: add
++#
++#     userconf=disable umodem*
++#
++# to /boot.cfg.  See README.md for details, including the kernel-config
++# alternative.
++
++if [ "$(id -u)" -ne 0 ]; then
++	echo "netbsd-force-ugen.sh: must be run as root" >&2
++	exit 1
++fi
++
++# A "parent child" listing of the device tree.  drvctl -l -t prints the whole
++# tree; if it does not, fall back to dmesg.
++tree=$(drvctl -l -t 2>/dev/null)
++case "$tree" in
++*umodem*) ;;
++*) tree=$(dmesg 2>/dev/null) ;;
++esac
++
++modems=$(printf '%s\n' "$tree" | sed -n 's/.*\(umodem[0-9][0-9]*\).*/\1/p' | sort -u)
++if [ -z "$modems" ]; then
++	echo "No umodem(4) device found - is the programmer plugged in?" >&2
++	echo "Check 'dmesg | tail' for a line such as:" >&2
++	echo "    umodem0 at uhub2 port 3 configuration 1 interface 1" >&2
++	exit 1
++fi
++
++# Detach umodem(4) (and its ucom(4) child) from any attached programmer.
++for dev in $modems; do
++	echo "detaching $dev"
++	drvctl -d "$dev" 2>/dev/null || true
++done
++
++# Ask every USB hub to re-scan its device-level attachments, so ugen(4) can
++# claim the device that umodem(4) just released.
++for hub in $(printf '%s\n' "$tree" | sed -n 's/.*\(uhub[0-9][0-9]*\).*/\1/p' | sort -u); do
++	echo "rescanning $hub"
++	drvctl -r -a usbdevif "$hub" 2>/dev/null || true
++done
++
++echo
++echo "Done.  Check 'dmesg' for a line such as:"
++echo "    ugen0 at uhub2 port 3"
++echo "If it is missing, try 'drvctl -r -a usbifif uhubN' for your hub,"
++echo "or use the boot-time fix: add 'userconf=disable umodem*' to /boot.cfg."
+diff --git a/minichlink/os_generic.h b/minichlink/os_generic.h
+index 6bd7c1e..e950baf 100644
+--- a/minichlink/os_generic.h
++++ b/minichlink/os_generic.h
+@@ -329,6 +329,7 @@ OSG_PREFIX void OGSetTLS( og_tls_t key, void * data )
+ 
+ #include <sys/stat.h>
+ #include <stdlib.h>
++#include <stdint.h>
+ #include <pthread.h>
+ #include <sys/time.h>
+ #include <semaphore.h>
+diff --git a/minichlink/pgm-wch-linke.c b/minichlink/pgm-wch-linke.c
+index 60c42b4..9e22dce 100644
+--- a/minichlink/pgm-wch-linke.c
++++ b/minichlink/pgm-wch-linke.c
+@@ -240,6 +240,18 @@ static inline libusb_device_handle * wch_link_base_setup( int inhibit_startup, c
+ 			exit( -3 );
+ 		}
+ 
++#if defined(__NetBSD__)
++		// libusb on NetBSD can only talk to devices bound to ugen(4).  The
++		// CH-LinkE advertises a CDC/ACM interface, so the kernel tends to bind
++		// umodem(4)/ucom(4) to it instead, which makes it invisible here.
++		fprintf( stderr,
++			"No WCH-Link found.  If the programmer is plugged in, NetBSD probably\n"
++			"bound umodem(4)/ucom(4) to it; libusb can only use a device that is\n"
++			"attached to ugen(4).  Add this line to /boot.cfg and reboot:\n"
++			"    userconf=disable umodem*\n"
++			"(see netbsd-force-ugen.sh / README.md for a no-reboot alternative)\n" );
++#endif
++
+ 		return 0;
+ 	}
+ 
+diff --git a/minichlink/serial_dev.h b/minichlink/serial_dev.h
+index 7c7e4f1..2d3984f 100644
+--- a/minichlink/serial_dev.h
++++ b/minichlink/serial_dev.h
+@@ -14,8 +14,12 @@
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
+ #define IS_POSIX
++#if defined(__NetBSD__)
++#define DEFAULT_SERIAL_NAME "/dev/ttyU0"
++#else
+ #define DEFAULT_SERIAL_NAME "/dev/ttyACM0"
+ #endif
++#endif
+ /* these are available on all platforms */
+ #include <errno.h>
+ #include <stdio.h>
