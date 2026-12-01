@@ -63,17 +63,29 @@ something like
 
 #### NetBSD
 
-For the current boot, as root (must be repeated after every replug):
+The cleanest fix is to stop `umodem(4)` from claiming the device at boot.  Add
+the following line to `/boot.cfg` and reboot:
+
+    userconf=disable umodem*
+
+(To try it once without editing the file, type `boot -c` at the boot prompt,
+then `disable umodem*` and `quit`.)  Afterwards `dmesg` should show a
+`ugen0 at uhub2 ...` line and minichlink will find the programmer.
+
+Without rebooting you can also re-bind the device at runtime.  As root, with
+the programmer plugged in and `umodem0` currently attached:
 
     drvctl -d umodem0
     drvctl -r -a usbdevif uhub2
 
-Use the hub name from your own `dmesg` line (`uhub2` above); if `usbdevif`
-does not produce a `ugen0 at ...` line, try `-a usbifif` instead.  The helper
-script `netbsd-force-ugen.sh` runs both steps for you.
+Use the hub name from your own `dmesg` line (`uhub2` above).  If `drvctl -d`
+reports `Device not configured`, the device is not attached at that moment -
+replug it and check `dmesg | tail` first.  If `usbdevif` does not produce a
+`ugen0 at ...` line, try `-a usbifif`.  The helper script
+`netbsd-force-ugen.sh` runs both steps for you.
 
-For a permanent fix, add the following to your kernel configuration and
-rebuild the kernel:
+If you build your own kernel, you can instead add the following to your kernel
+configuration and rebuild it:
 
     ugen* at uhub? vendor 0x1a86 product 0x8010 flags 1
     ugen* at uhub? vendor 0x1a86 product 0x8012 flags 1

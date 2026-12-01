@@ -247,9 +247,9 @@ static inline libusb_device_handle * wch_link_base_setup( int inhibit_startup, c
 		fprintf( stderr,
 			"No WCH-Link found.  If the programmer is plugged in, NetBSD probably\n"
 			"bound umodem(4)/ucom(4) to it; libusb can only use a device that is\n"
-			"attached to ugen(4).  As root, try:\n"
-			"    drvctl -d umodem0 && drvctl -r -a usbdevif uhubN\n"
-			"(use your own hub name; see netbsd-force-ugen.sh / README.md).\n" );
+			"attached to ugen(4).  Add this line to /boot.cfg and reboot:\n"
+			"    userconf=disable umodem*\n"
+			"(see netbsd-force-ugen.sh / README.md for a no-reboot alternative)\n" );
 #elif defined(__OpenBSD__)
 		fprintf( stderr,
 			"No WCH-Link found.  If the programmer is plugged in, OpenBSD probably\n"
