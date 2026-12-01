@@ -40,12 +40,65 @@ Note: the OpenBSD `comms/libhidapi` port renames `hid_init()` to
 exported by the base `usbhid(3)` library.  minichlink transparently maps the
 name back in `hidapi.h`, so no source changes are needed on your side.
 
+### The programmer must be attached to `ugen(4)`
+
+This is the usual reason minichlink reports
+
+    Error: Could not initialize any supported programmers
+
+on a BSD even though the CH-LinkE is plugged in.
+
+minichlink drives the CH-LinkE through `libusb`.  On NetBSD and OpenBSD the
+`libusb` backend can **only** talk to a USB device that is bound to the
+`ugen(4)` driver.  The CH-LinkE advertises a CDC/ACM ("USB modem") interface,
+so the kernel binds `umodem(4)`/`ucom(4)` to it first; `ugen(4)` then never
+attaches and `libusb` cannot see the device at all.
+
+You can confirm this in `dmesg`.  Instead of a `ugenN at ...` line you will see
+something like
+
+    umodem0 at uhub2 port 3 configuration 1 interface 1
+    umodem0: wch.cn (0x1a86) WCH-Link (0x8010), rev 1.10/2.18, addr 3, iclass 2/2
+    umodem0: autoconfiguration error: Could not find data bulk in
+
+#### NetBSD
+
+For the current boot, as root (must be repeated after every replug):
+
+    drvctl -d umodem0
+    drvctl -r -a usbdevif uhub2
+
+Use the hub name from your own `dmesg` line (`uhub2` above); if `usbdevif`
+does not produce a `ugen0 at ...` line, try `-a usbifif` instead.  The helper
+script `netbsd-force-ugen.sh` runs both steps for you.
+
+For a permanent fix, add the following to your kernel configuration and
+rebuild the kernel:
+
+    ugen* at uhub? vendor 0x1a86 product 0x8010 flags 1
+    ugen* at uhub? vendor 0x1a86 product 0x8012 flags 1
+    ugen* at uhub? vendor 0x4348 product 0x55e0 flags 1
+
+`flags 1` makes `ugen(4)` attach with the highest priority, so it wins over
+`umodem(4)`.  The three lines cover the CH-LinkE in RISC-V mode, in ARM mode
+and in IAP mode.
+
+#### OpenBSD
+
+OpenBSD's `ugen(4)` has no per-device override, so `umodem(4)` has to be kept
+away from the device.  Either build a kernel with `umodem` disabled, or apply
+the third-party `ugenctl` kernel patch
+(<https://github.com/mickaeltorres/openbsd_ugenctl>), which lets a chosen
+device attach to `ugen(4)` instead of its specific driver.  See that project's
+`README.md` for the exact procedure.
+
 ### Device permissions
 
 On the BSDs there are no udev rules; access is granted through the ownership
-and mode of the device nodes instead.  Depending on how your system is set up
-you may need to run minichlink as root, or adjust the device node (for example
-`/dev/uhid0` on NetBSD, `/dev/uhid0` on OpenBSD) so your user can open it.
+and mode of the device nodes instead.  The CH-LinkE is reached through
+`/dev/ugenN.00` (and the per-endpoint `/dev/ugenN.EE` nodes).  Depending on how
+your system is set up you may need to run minichlink as root, or adjust the
+ownership and mode of those nodes so your user can open them.
 
 ## Usage
 

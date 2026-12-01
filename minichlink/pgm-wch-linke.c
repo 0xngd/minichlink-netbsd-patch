@@ -240,6 +240,23 @@ static inline libusb_device_handle * wch_link_base_setup( int inhibit_startup, c
 			exit( -3 );
 		}
 
+#if defined(__NetBSD__)
+		// libusb on the BSDs can only talk to devices bound to ugen(4).
+		// The CH-LinkE advertises a CDC/ACM interface, so the kernel tends to
+		// bind umodem(4)/ucom(4) to it instead, which makes it invisible here.
+		fprintf( stderr,
+			"No WCH-Link found.  If the programmer is plugged in, NetBSD probably\n"
+			"bound umodem(4)/ucom(4) to it; libusb can only use a device that is\n"
+			"attached to ugen(4).  As root, try:\n"
+			"    drvctl -d umodem0 && drvctl -r -a usbdevif uhubN\n"
+			"(use your own hub name; see netbsd-force-ugen.sh / README.md).\n" );
+#elif defined(__OpenBSD__)
+		fprintf( stderr,
+			"No WCH-Link found.  If the programmer is plugged in, OpenBSD probably\n"
+			"bound umodem(4)/ucom(4) to it; libusb can only use a device that is\n"
+			"attached to ugen(4).  See the \"BSD\" section of README.md.\n" );
+#endif
+
 		return 0;
 	}
 
